@@ -15,7 +15,9 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         # Add this line to include launch files
-        (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py'))
+        (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
+        # Add config files
+        (os.path.join('share', package_name, 'config'), glob('config/*.yaml'))
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -27,6 +29,7 @@ setup(
     entry_points={
         'console_scripts': [
             f'pfieldmodel = {module_name}.potential_field_implementation:main',
+            f'pfieldmodel2 = {module_name}.pfield_v2:main',
             f'astar = {module_name}.a_star_path_planner:main',
             f'pose_exec = {module_name}.pose_execuetor:main',
             f'path_vis = {module_name}.path_visualizer:main',

@@ -10,6 +10,7 @@ Panels:
         - /LaserScan1
         - /Map1
         - /Path1
+        - /MarkerArray1
       Splitter Ratio: 0.5
     Tree Height: 723
   - Class: rviz_common/Selection
@@ -347,6 +348,18 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /planned_path
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: MarkerArray
+      Namespaces:
+        {}
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /frontier_markers
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
