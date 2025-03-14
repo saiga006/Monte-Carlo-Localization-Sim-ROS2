@@ -15,8 +15,9 @@ import time
 import numpy as np
 import tf_transformations
 from random import gauss
-from occupancy_field import OccupancyField
-from helper_functions import TFHelper
+from .occupancy_field import OccupancyField
+from .helper_functions import TFHelper
+from .helper_functions import draw_random_sample as do_random_sample
 
 from rclpy.qos import qos_profile_sensor_data
 
@@ -50,7 +51,7 @@ class Particle(object):
     def as_pose(self):
         """ A helper function to convert a particle to a geometry_msgs/Pose message """
         orientation_tuple = tf_transformations.quaternion_from_euler(0,0,self.theta)
-        return Pose(position=Point(x=self.x,y=self.y,z=0), orientation=Quaternion(x=orientation_tuple[0], y=orientation_tuple[1], z=orientation_tuple[2], w=orientation_tuple[3]))
+        return Pose(position=Point(x=self.x,y=self.y,z=0.0), orientation=Quaternion(x=orientation_tuple[0], y=orientation_tuple[1], z=orientation_tuple[2], w=orientation_tuple[3]))
 
 class ParticleFilter(Node):
     """ The class that represents a Particle Filter ROS Node
@@ -74,7 +75,7 @@ class ParticleFilter(Node):
     """
     def __init__(self):
         super().__init__('pf')
-        self.base_frame = "base_footprint"   # the frame of the robot base
+        self.base_frame = "base_link"   # the frame of the robot base
         self.map_frame = "map"          # the name of the map coordinate frame
         self.odom_frame = "odom"        # the name of the odometry coordinate frame
         self.scan_topic = "scan"        # the topic where we will get laser scans from 
@@ -84,7 +85,15 @@ class ParticleFilter(Node):
         self.d_thresh = 0.2             # the amount of linear movement before performing an update
         self.a_thresh = math.pi/6       # the amount of angular movement before performing an update
 
-        # TODO: define additional constants if needed
+        self.initial_uncertainty_xy = 1       # Amplitute factor of initial x and y uncertainty
+        self.initial_uncertainty_theta = 0.5  # Amplitude factor of initial theta uncertainty
+        self.n_particles_average = 20          # Number of particles to average for pose update
+        self.linear_var_thresh = 0.05           # Maximum confidence along x/y (meters)
+        self.angular_var_thresh = 0.2          # Maximum confidence along theta (radians)
+        self.variance_scale = 0.15             # Scaling term for variance effect on resampling
+        # TODO: to check if these constants are needed
+        # self.resample_noise_xy = 0.1          # Amplitude factor of resample x and y noise
+        # self.resample_noise_theta = 0.1       # Amplitude factor of resample theta noise
 
         # pose_listener responds to selection of a new approximate robot location (for instance using rviz)
         self.create_subscription(PoseWithCovarianceStamped, 'initialpose', self.update_initial_pose, 10)
@@ -114,7 +123,6 @@ class ParticleFilter(Node):
 
         self.current_odom_xy_theta = []
 
-        # TODO: check if this is needed
         self.occupancy_field = OccupancyField(self)
         self.transform_helper = TFHelper(self)
 
@@ -129,7 +137,7 @@ class ParticleFilter(Node):
         if self.last_scan_timestamp is None:
             return
         postdated_timestamp = Time.from_msg(self.last_scan_timestamp) + Duration(seconds=0.1)
-        self.transform_helper.send_last_map_to_odom_transform(self.map_frame, self.odom_frame, postdated_timestamp)
+        #self.transform_helper.send_last_map_to_odom_transform(self.map_frame, self.odom_frame, postdated_timestamp)
 
     def loop_wrapper(self):
         """ This function takes care of calling the run_loop function repeatedly.
@@ -217,27 +225,57 @@ class ParticleFilter(Node):
         if xy_theta is None:
             xy_theta = self.transform_helper.convert_pose_to_xy_and_theta(self.odom_pose)
         self.particle_cloud = []
-        # TODO create particles
+        for i in range(self.n_particles):
+            noise = (np.random.randn(3)*self.initial_uncertainty_xy)
+            noise[2] = np.random.randn()*self.initial_uncertainty_theta
+            new_pose = np.array(xy_theta) + noise
+            new_particle = Particle(*new_pose)
+            self.particle_cloud.append(new_particle)
 
         self.normalize_particles()
-        self.update_robot_pose()
+        #TODO: check if this is required ?
+        #self.update_robot_pose()
 
     def normalize_particles(self):
         """ Make sure the particle weights define a valid probability distribution"""
-        # TODO: implement this
-        pass
+        cumulative_weight = 0
+
+        # Compute cumulative weight
+        for p in self.particle_cloud:
+            cumulative_weight += p.w
+
+        # Normalize weights
+        for p in self.particle_cloud:
+            p.w = p.w/cumulative_weight
 
     def update_robot_pose(self):
         """ Update the estimate of the robot's pose given the updated particles.
             There are two logical methods for this:(1): compute the mean pose
-            (2): compute the most likely pose (i.e. the mode of the distribution)"""
+            (2): compute the most likely pose (i.e. the mode of the distribution)
+            Our implementation averages a couple of the best particles to update the pose"""
         # first make sure that the particle weights are normalized
         self.normalize_particles()
 
-        # TODO: assign the latest pose into self.robot_pose as a geometry_msgs.Pose object
-        # just to get started we will fix the robot's pose to always be at the origin
-        self.robot_pose = Pose()
+        sum_x, sum_y, sum_theta = 0, 0, 0
+
+        # sort our particles by weight
+        best_particles = sorted(self.particle_cloud)
+        # take the top particles with the highest weights
+        best_particles = best_particles[-self.n_particles_average:]
+        # find the average of this subset
+        for p in best_particles:
+            sum_x += p.x
+            sum_y += p.y
+            sum_theta += p.theta
+
+        # Assign the latest pose into self.robot_pose as a Pose object
+        self.robot_pose = self.transform_helper.convert_xy_and_theta_to_pose(
+                sum_x/self.n_particles_average,
+                sum_y/self.n_particles_average,
+                sum_theta/self.n_particles_average)
+        
         if hasattr(self, 'odom_pose'):
+            #pass TODO: check if this is really needed ?
             self.transform_helper.fix_map_to_odom_transform(self.robot_pose,
                                                             self.odom_pose)
         else:
@@ -255,31 +293,113 @@ class ParticleFilter(Node):
             old_odom_xy_theta = self.current_odom_xy_theta
             delta = (new_odom_xy_theta[0] - self.current_odom_xy_theta[0],
                      new_odom_xy_theta[1] - self.current_odom_xy_theta[1],
-                     new_odom_xy_theta[2] - self.current_odom_xy_theta[2])
+                     new_odom_xy_theta[2] - self.current_odom_xy_theta[2])# COUNTERCLOCKWISE
 
             self.current_odom_xy_theta = new_odom_xy_theta
         else:
             self.current_odom_xy_theta = new_odom_xy_theta
             return
 
-        # TODO: modify particles using delta
+        # update particles using delta
+        r = math.sqrt(delta[0]**2 + delta[1]**2)
+        # TODO: check if this odometry update makes sense, or we need to adapt to a velocity motion model?
+        for particle in self.particle_cloud:
+            particle.x += r*math.cos(particle.theta)
+            particle.y += r*math.sin(particle.theta)
+            particle.theta += delta[2]
 
     def resample_particles(self):
         """ Resample the particles according to the new particle weights.
             The weights stored with each particle should define the probability that a particular
             particle is selected in the resampling step. 
         """
+        xs, ys, thetas, weights = [],[],[],[]
+
+        # Make a list of particle stats for draw_random_sample to use
+        for p in self.particle_cloud:
+            xs.append(p.x)
+            ys.append(p.y)
+            thetas.append(p.theta)
+            weights.append(p.w)
+
+        # Throw out some particles
+        self.particle_cloud = do_random_sample(self.particle_cloud,
+            weights, self.n_particles)
+
+        # Compute variance of particles
+        x_var = np.var(xs)
+        y_var = np.var(ys)
+        theta_var = np.var(weights)
+
+         # Set a threshold for minimum linear and angular variance
+         # This prevents our filter from becoming "overconfident" in the estimate
+        if x_var < self.linear_var_thresh:
+            x_var = self.linear_var_thresh
+
+        if y_var < self.linear_var_thresh:
+            y_var = self.linear_var_thresh
+        
+        if theta_var < self.angular_var_thresh:
+            theta_var = self.angular_var_thresh
+
+        # Inject some noise into the new cloud based on current variance
+        for p in self.particle_cloud:
+            noise = np.random.randn(3)
+            p.x += noise[0] * x_var * self.variance_scale
+            p.y += noise[1] * y_var * self.variance_scale
+            p.theta += noise[2] * theta_var * self.variance_scale
         # make sure the distribution is normalized
         self.normalize_particles()
-        # TODO: fill out the rest of the implementation
 
-    def update_particles_with_laser(self, r, theta):
+    def update_particles_with_laser(self, ranges, angles):
         """ Updates the particle weights in response to the scan data
             r: the distance readings to obstacles
             theta: the angle relative to the robot frame for each corresponding reading 
         """
-        # TODO: implement this
-        pass
+        for p in self.particle_cloud:
+                # Compute delta to x,y coords in map frame of each lidar point assuming
+                # lidar is centered at the base_link
+                # TODO: Account for the offset between the lidar and the base_link
+                dxs = np.array(ranges) * np.cos(angles + p.theta)
+                dys = np.array(ranges) * np.sin(angles + p.theta)
+
+                # Initialize total distance to 0
+                d = 0
+                # Initialize number of valid points
+                valid_pts = len(dxs)
+
+                for dx,dy in zip(dxs, dys):
+                    # Ignore points with invalid ranges
+                    if dx == 0 and dy == 0:
+                        continue
+                    if np.isinf(dx) or np.isinf(dy):
+                        continue
+                    # Apply delta
+                    x = p.x + dx
+                    y = p.y + dy
+
+                    # Find nearest point to each lidar point according to map
+                    dist = self.occupancy_field.get_closest_obstacle_distance(x, y)
+                    # Check to make sure lidar point is actually on the map
+                    if not np.isnan(dist):
+                        d += dist
+                    else:
+                        valid_pts -= 1
+
+                # If there aren't enough valid points for the particle, assume that it's
+                # not good
+                # TODO: Add a ROS param threshold for this
+                if valid_pts < 10:
+                    p.w = 0
+                else:
+                    # Update particle weight based on inverse of average squared difference
+                    if d != 0:
+                        p.w = 1 / ((d ** 2)/valid_pts)
+                    else:
+                        # If difference is exactly 0, something's likely wrong
+                        self.get_logger().warn("Computed difference between particle projection and lidar scan is exactly 0")
+                        
+        self.normalize_particles()
 
 def main(args=None):
     rclpy.init()

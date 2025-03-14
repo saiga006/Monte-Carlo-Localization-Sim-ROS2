@@ -5,7 +5,7 @@ import os
 package_name = 'amr_project_amr_t04'
 module_name = 'motion_and_path_planning'
 exploration_module = 'environment_exploration'
-
+localisation_module = 'localisation'
 setup(
     name=package_name,
     version='0.0.0',
@@ -32,6 +32,8 @@ setup(
             f'path_vis = {module_name}.path_visualizer:main',
             # Add frontier explorer entry point
             f'frontier_explorer = {exploration_module}.frontier_explorer:main',
+            # Add localisation(pf) entry point
+            f'particle_filter = {localisation_module}.particle_filter:main',
         ],
     },
 )
