@@ -185,4 +185,5 @@ class TFHelper(object):
                                         z=laser_pose.orientation.z,
                                         w=laser_pose.orientation.w)
         laser_yaw = rot.GetRPY()[2]
+        #print(f"Laser yaw relative to robot: {laser_yaw}")
         return (msg.ranges, np.linspace(msg.angle_min+laser_yaw, msg.angle_max+laser_yaw, len(msg.ranges)))
