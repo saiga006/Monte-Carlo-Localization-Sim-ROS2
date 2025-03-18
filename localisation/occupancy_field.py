@@ -58,12 +58,12 @@ class OccupancyField(object):
         node.get_logger().info("finding neighbors")
         distances, indices = nbrs.kneighbors(X)
 
-        node.get_logger().info("populating occupancy field")
-        self.closest_occ = np.zeros((self.map.info.width, self.map.info.height))
+        self.closest_occ = {}
         curr = 0
         for i in range(self.map.info.width):
             for j in range(self.map.info.height):
-                self.closest_occ[i, j] = \
+                ind = i + j*self.map.info.width
+                self.closest_occ[ind] = \
                     distances[curr][0]*self.map.info.resolution
                 curr += 1
         self.occupied = occupied
@@ -73,20 +73,18 @@ class OccupancyField(object):
         """ Compute the closest obstacle to the specified (x,y) coordinate in
             the map.  If the (x,y) coordinate is out of the map boundaries, nan
             will be returned. """
-        print("closest obstacle before conversion x={0}, y={1}".format(x, y))
-        x_coord = (x - self.map.info.origin.position.x)/self.map.info.resolution
-        y_coord = (y - self.map.info.origin.position.y)/self.map.info.resolution
-        if type(x) is np.ndarray:
-            x_coord = x_coord.astype(np.int)
-            y_coord = y_coord.astype(np.int)
-        else:
-            x_coord = int(x_coord)
-            y_coord = int(y_coord)
-        print("closest obstacle after conversion x={0}, y={1}".format(x_coord, y_coord))
-        is_valid = (x_coord >= 0) & (y_coord >= 0) & (x_coord < self.map.info.width) & (y_coord < self.map.info.height)
-        if type(x) is np.ndarray:
-            distances = np.float('nan')*np.ones(x_coord.shape)
-            distances[is_valid] = self.closest_occ[x_coord[is_valid], y_coord[is_valid]]
-            return distances
-        else:
-            return self.closest_occ[x_coord, y_coord] if is_valid else float('nan')
+        x_coord = \
+            int((x - self.map.info.origin.position.x)/self.map.info.resolution)
+        y_coord = \
+            int((y - self.map.info.origin.position.y)/self.map.info.resolution)
+
+        # check if we are in bounds
+        if x_coord > self.map.info.width or x_coord < 0:
+            return float('nan')
+        if y_coord > self.map.info.height or y_coord < 0:
+            return float('nan')
+
+        ind = x_coord + y_coord*self.map.info.width
+        if ind >= self.map.info.width*self.map.info.height or ind < 0:
+            return float('nan')
+        return self.closest_occ[ind]
