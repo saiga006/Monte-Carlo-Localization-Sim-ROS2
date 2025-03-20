@@ -4,7 +4,7 @@
   <name>amr_project_amr_t04</name>
   <version>0.0.0</version>
   <description>TODO: Package description</description>
-  <maintainer email="sunesh@outlook.de">sunesh</maintainer>
+  <maintainer email="saimukkundan.ramamoorthy@gmail.com">sai_ramm</maintainer>
   <license>TODO: License declaration</license>
 
   <buildtool_depend>ament_python</buildtool_depend>

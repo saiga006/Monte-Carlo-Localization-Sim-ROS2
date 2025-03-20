@@ -170,20 +170,49 @@ class TFHelper(object):
             return (None, None)
 
     def convert_scan_to_polar_in_robot_frame(self, msg, base_frame):
-        """ Convert the scan data to a polar representation in the robot frame.
-            If you use the results in (r, theta) you will have the correct angles and distances
-            relative to the robot.
-
-            Note: theta is in radians
         """
-        laser_pose = stamped_transform_to_pose(
-            self.tf_buffer.lookup_transform(base_frame,
-                                            msg.header.frame_id,
-                                            Time()))
+        Convert the scan data to a polar representation in the robot frame.
+        If you use the results in (r, theta), you will have the correct angles and distances
+        relative to the robot.
+
+        Args:
+            msg: LaserScan message containing ranges and angles.
+            base_frame: The robot's base frame (e.g., "base_link").
+
+        Returns:
+            A tuple (ranges, angles) where:
+                - ranges: List of distances to obstacles.
+                - angles: List of angles (in radians) relative to the robot's frame.
+        """
+        try:
+            # Lookup the transform from the laser frame to the robot's base frame
+            transform = self.tf_buffer.lookup_transform(base_frame,
+                                                        msg.header.frame_id,
+                                                        Time(),
+                                                        timeout=Duration(seconds=0.1))
+        except Exception as e:
+            self.logger.error(f"Failed to lookup transform from {msg.header.frame_id} to {base_frame}: {e}")
+            return None, None
+
+        # Convert the transform to a Pose
+        laser_pose = stamped_transform_to_pose(transform)
+
+        # Extract the yaw (rotation around Z-axis) from the laser's orientation
         rot = PyKDL.Rotation.Quaternion(x=laser_pose.orientation.x,
                                         y=laser_pose.orientation.y,
                                         z=laser_pose.orientation.z,
                                         w=laser_pose.orientation.w)
-        laser_yaw = rot.GetRPY()[2]
-        #print(f"Laser yaw relative to robot: {laser_yaw}")
-        return (msg.ranges, np.linspace(msg.angle_min+laser_yaw, msg.angle_max+laser_yaw, len(msg.ranges)))
+        laser_yaw = rot.GetRPY()[2]  # Extract yaw (rotation around Z-axis)
+
+        # Normalize the yaw angle to the range [-pi, pi]
+        laser_yaw = self.angle_normalize(laser_yaw)
+
+        # Adjust the laser scan angles by adding the laser's yaw
+        angles = np.linspace(msg.angle_min, msg.angle_max, len(msg.ranges))
+        adjusted_angles = angles + laser_yaw
+
+        # Normalize the adjusted angles to the range [-pi, pi]
+        adjusted_angles = np.array([self.angle_normalize(angle) for angle in adjusted_angles])
+
+        # Return the ranges and adjusted angles
+        return msg.ranges, adjusted_angles

@@ -5,8 +5,10 @@ from threading import Thread
 from rclpy.time import Time
 from rclpy.node import Node
 from std_msgs.msg import Header
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import LaserScan, PointCloud2, PointField
+import sensor_msgs_py.point_cloud2 as pc2
 from geometry_msgs.msg import PoseWithCovarianceStamped, Pose, Point, Quaternion
+from geometry_msgs.msg import Pose, PoseStamped
 from nav2_msgs.msg import ParticleCloud
 from nav2_msgs.msg import Particle as Nav2Particle
 from geometry_msgs.msg import Twist
@@ -80,16 +82,17 @@ class ParticleFilter(Node):
         self.map_frame = "map"          # the name of the map coordinate frame
         self.odom_frame = "odom"        # the name of the odometry coordinate frame
         self.scan_topic = "scan"        # the topic where we will get laser scans from 
-
+        self.low_weight_count = 0       # the number of consecutive updates with low weights
         self.n_particles = 1000             # the number of particles to use
         self.d_thresh = 0.000             # the amount of linear movement before performing an update
         self.a_thresh = 0.000       # the amount of angular movement before performing an update
-
+        self.base_pose = Pose()
+        self.get_logger().info(f"Base pose: {self.base_pose}")
         self.initial_uncertainty_xy = 1       # Amplitute factor of initial x and y uncertainty
         self.initial_uncertainty_theta = 0.5  # Amplitude factor of initial theta uncertainty
         self.n_particles_average = 20          # Number of particles to average for pose update
         self.linear_var_thresh = 0.05           # Maximum confidence along x/y (meters)
-        self.angular_var_thresh = 0.2          # Maximum confidence along theta (radians)
+        self.angular_var_thresh = 0.5          # Increase threshold for angular variance
         self.variance_scale = 0.15             # Scaling term for variance effect on resampling
         # TODO: to check if these constants are needed
         # self.resample_noise_xy = 0.1          # Amplitude factor of resample x and y noise
@@ -110,9 +113,11 @@ class ParticleFilter(Node):
 
         # laser_subscriber listens for data from the lidar
         self.create_subscription(LaserScan, self.scan_topic, self.scan_received, 10)
-
+        # velocity subscriber listens to data posted in the cmd_vel using teleop commands
+        self.laser_points_pub = self.create_publisher(PointCloud2, 'transformed_laser_points', 10)
         # velocity subscriber listens to data posted in the cmd_vel using teleop commands
         self.cmd_vel_subscription = self.create_subscription(Twist,'/cmd_vel',self.vel_change_callback,10)
+        self.base_pose_pub = self.create_publisher(PoseStamped, 'base_pose', 10)
 
         # this is used to keep track of the timestamps coming from bag files
         # knowing this information helps us set the timestamp of our map -> odom
@@ -140,11 +145,80 @@ class ParticleFilter(Node):
     
     # TODO: check if this is needed ?
     def pub_latest_transform(self):
-        """ This function takes care of sending out the map to odom transform """
-        if self.last_scan_timestamp is None:
-            return
-        postdated_timestamp = Time.from_msg(self.last_scan_timestamp) + Duration(seconds=0.1)
+            """ This function takes care of sending out the map to odom transform """
+            if self.last_scan_timestamp is None:
+                return
+            postdated_timestamp = Time.from_msg(self.last_scan_timestamp) + Duration(seconds=0.1)
         #self.transform_helper.send_last_map_to_odom_transform(self.map_frame, self.odom_frame, postdated_timestamp)
+
+
+    def convert_scan_to_polar_with_transform(self, msg, base_frame, tf_buffer):
+        """
+        Convert the scan data to polar coordinates relative to the robot's base frame,
+        applying a transform if necessary.
+
+        Args:
+            msg: LaserScan message containing ranges and angles.
+            base_frame: The robot's base frame (e.g., "base_link").
+            tf_buffer: A tf2_ros.Buffer object for looking up transforms.
+
+        Returns:
+            A tuple (ranges, angles) where:
+                - ranges: List of distances to obstacles.
+                - angles: List of angles (in radians) relative to the robot's frame.
+        """
+        try:
+            # Lookup the transform from the laser frame to the robot's base frame
+            transform = tf_buffer.lookup_transform(base_frame, msg.header.frame_id, Time())
+        except Exception as e:
+            raise RuntimeError(f"Failed to lookup transform: {e}")
+
+        # Extract ranges from the LaserScan message and create a copy to modify
+        ranges = np.array(msg.ranges)
+        transformed_ranges = np.copy(ranges)
+
+        # Generate angles for each laser scan point
+        num_points = len(ranges)
+        angles = np.linspace(msg.angle_min, msg.angle_max, num_points)
+        transformed_angles = np.copy(angles)
+
+        """# Create a mask for valid range values (not inf or nan)
+        valid_mask = np.isfinite(ranges)
+        
+        if np.any(valid_mask):
+            # Convert valid polar coordinates to Cartesian in the laser frame
+            x_laser = ranges[valid_mask] * np.cos(angles[valid_mask])
+            y_laser = ranges[valid_mask] * np.sin(angles[valid_mask])
+            
+            # Extract transformation components
+            trans_x = transform.transform.translation.x
+            trans_y = transform.transform.translation.y
+            
+            quaternion = (
+                transform.transform.rotation.x,
+                transform.transform.rotation.y,
+                transform.transform.rotation.z,
+                transform.transform.rotation.w,
+            )
+            _, _, yaw = tf_transformations.euler_from_quaternion(quaternion)
+            
+            # Apply 2D transformation (rotation + translation)
+            cos_yaw = np.cos(yaw)
+            sin_yaw = np.sin(yaw)
+            
+            x_base = x_laser * cos_yaw - y_laser * sin_yaw + trans_x
+            y_base = x_laser * sin_yaw + y_laser * cos_yaw + trans_y
+            
+            # Convert back to polar coordinates
+            transformed_ranges[valid_mask] = np.sqrt(x_base**2 + y_base**2)
+            transformed_angles[valid_mask] = np.arctan2(y_base, x_base)
+        
+        # Normalize angles to the range [-pi, pi]
+        transformed_angles = np.mod(transformed_angles + np.pi, 2 * np.pi) - np.pi
+        """
+        transformed_angles = np.mod(transformed_angles + np.pi, 2 * np.pi) - np.pi
+        
+        return transformed_ranges, transformed_angles
 
     def loop_wrapper(self):
         """ This function takes care of calling the run_loop function repeatedly.
@@ -166,15 +240,31 @@ class ParticleFilter(Node):
         (new_pose, delta_t) = self.transform_helper.get_matching_odom_pose(self.odom_frame,
                                                                            self.base_frame,
                                                                            msg.header.stamp)
-        if new_pose is None:
+        if new_pose is not None:
+            self.base_pose = new_pose
+        
+            # Publish the base_pose as a PoseStamped message
+            pose_stamped = PoseStamped()
+            pose_stamped.header.stamp = self.get_clock().now().to_msg()
+            pose_stamped.header.frame_id = self.map_frame  # Use the appropriate frame (e.g., "map" or "odom")
+            pose_stamped.pose = self.base_pose
+            self.base_pose_pub.publish(pose_stamped)
+        else:
             # we were unable to get the pose of the robot corresponding to the scan timestamp
             if delta_t is not None and delta_t < Duration(seconds=0.0):
                 # we will never get this transform, since it is before our oldest one
                 self.scan_to_process = None
             return
         
-        (r, theta) = self.transform_helper.convert_scan_to_polar_in_robot_frame(msg, self.base_frame)
+        (r, theta) = self.convert_scan_to_polar_with_transform(msg, self.base_frame, self.transform_helper.tf_buffer)
+        print(f"Ranges: {r}")
+        print(f"Angles: {theta}")
         print("r[0]={0}, theta[0]={1}".format(r[0], theta[0]))
+        for i, (range_value, angle) in enumerate(zip(r, theta)):
+            self.get_logger().info(f"Laser {i}: Range={range_value:.2f}, Angle={math.degrees(angle):.2f}")
+        self.publish_transformed_laser_points(r, theta, msg.header.stamp)
+        
+        #(r, theta) = self.convert_scan_to_polar_with_transform(msg, self.map_frame, self.transform_helper.tf_buffer)
         # clear the current scan so that we can process the next one
         self.scan_to_process = None
         self.base_pose = Pose()
@@ -191,114 +281,96 @@ class ParticleFilter(Node):
             if self.latest_cmd_time is not None:
                 self.update_particles_with_movement() # update based on velocity motion model
                 self.update_particles_with_laser_cl(r, theta)   # update based on laser scan
-            #self.update_robot_pose()                # update robot's pose based on particles
+                self.update_robot_pose()                # update robot's pose based on particles
                 self.resample_particles()               # resample particles to focus on areas of high density
         # publish particles (so things like rviz can see them)
         self.publish_particles(msg.header.stamp)
 
     def likelihood_field_model(self, ranges, angles, particle):
-        """
-        Calculate likelihood of a laser scan at given particle pose using likelihood field model.
-        
-        Args:
-            ranges: Array of scan ranges
-            angles: Array of scan angles relative to the robot frame
-            particle: Particle object with x, y, theta attributes
-        
-        Returns:
-            likelihood: Log-likelihood of the scan at given pose
-        """
-        # Model parameters
-        z_hit = 0.8        # Weight for measurement matching the map
-        z_rand = 0.2       # Weight for random measurements
-
-        # Start with large sigma and decrease over time
-        sigma_factor = 0.75
-        sigma_hit = sigma_factor * self.occupancy_field.map.info.resolution
-        max_range = 8.0   # Maximum valid scan range
-        min_valid_points = 30  # Minimum number of valid scan points to use
-        
-        # Initialize likelihood calculation
+        z_hit = 0.9
+        z_rand = 0.1
+        sigma_hit = 0.5
+        max_range = 8.0
         log_likelihood = 0.0
         valid_points = 0
-        min_distance = 0.5
-        uniform_weight = 0.05
 
-        # Add stronger pattern matching
-        # Track "pattern score" of how well scan pattern matches expected pattern
-        pattern_score = 0
-        prev_r = None       
-        # Process each laser beam
-        for i, (r, angle) in enumerate(zip(ranges, angles)):
-
-            # Skip invalid or max-range readings
-            if r <= 0.0 or np.isinf(r) or r >= max_range:
+        for r, angle in zip(ranges, angles):
+            if r <= 0.1 or r >= max_range or np.isinf(r):
                 continue
 
-            max_check_dist = min(max_range, 5.0)
-            
-            #print("processing laser beam range={0}, angle={1}, particle x={2}, particle y={3}, particle theta={4}".format(r, angle,particle.x,particle.y,particle.theta))
-            # Calculate expected position of this laser point in map frame
-            ray_angle = angle + particle.theta
-            #print(f"Robot angle: {particle.theta}, Beam angle: {angle}, Combined: {ray_angle}")
-            # normalise the angle
-            ray_angle = np.mod(ray_angle + np.pi, 2 * np.pi) - np.pi
-            #print(f" After normalisation Robot angle: {particle.theta}, Beam angle: {angle}, Combined: {ray_angle}")
-            x = particle.x + r * np.cos(ray_angle)
-            y = particle.y + r * np.sin(ray_angle)
-            #print("add laser beam points range={0}, angle={1}, particle x={2}, y={3}".format(r, angle,x,y))
-            # Get distance to nearest obstacle in map from this position
-            distance = self.occupancy_field.get_closest_obstacle_distance(x, y)
-            #print(" distance to neighbour={0}".format(distance))
-            
-            # Skip points outside the map
+            # Transform laser point to map frame
+            x_base = r * np.cos(angle)
+            y_base = r * np.sin(angle)
+            x_map = particle.x + x_base * np.cos(particle.theta) - y_base * np.sin(particle.theta)
+            y_map = particle.y + x_base * np.sin(particle.theta) + y_base * np.cos(particle.theta)
+
+            # Get distance to nearest obstacle
+            distance = self.occupancy_field.get_closest_obstacle_distance(x_map, y_map)
             if np.isnan(distance):
-                log_likelihood -= 10.0
                 continue
             
-            if distance is not None and distance < 0.1:
-                log_likelihood -= 1.0
-            
-                          # Check if we expect to see an obstacle at this distance
-            expected_x = particle.x + max_check_dist * np.cos(ray_angle)
-            expected_y = particle.y + max_check_dist * np.sin(ray_angle)
-            
-            expected_dist = self.occupancy_field.get_closest_obstacle_distance(expected_x, expected_y)
+            local_sigma = sigma_hit
+            if distance < 0.5:  # Close to an obstacle
+                local_sigma = sigma_hit * 0.5
 
-            # If real measurement is significantly different from expected, penalize
-            if not np.isnan(expected_dist) and expected_dist < 0.2 and r > max_check_dist - 0.5:
-                log_likelihood -= 5.0  # Strong penalty for orientation mismatch
-            
-
-            # Count this as a valid point
             valid_points += 1
-            
-            # Calculate beam likelihood using mixture model
-            # First part: hit model (Gaussian around expected distance)
-            p_hit = math.exp(-0.5 * (distance**2) / (sigma_hit**2))
-            
-            # Mix with uniform distribution
-            p_hit = (1.0 - uniform_weight) * p_hit + uniform_weight
-
-            # Second part: random readings (uniform distribution)
+            p_hit = np.exp(-0.5 * (distance**2) / (local_sigma**2))
             p_rand = 1.0 / max_range
-            
-            # Combine models according to weights
             p = z_hit * p_hit + z_rand * p_rand
-            
-            # Use log-likelihood to avoid numerical underflow
             log_likelihood += np.log(p + 1e-9)
-            if prev_r is not None and r < max_range and prev_r < max_range:
-                # Compare consecutive readings to establish pattern
-                diff = abs(r - prev_r)
-                expected_diff = self.expected_range_pattern(particle, angle-angles[i-1])
-                pattern_score -= abs(diff - expected_diff)
-            prev_r = r
+
+        if valid_points < 20:  # Ensure enough valid points
+            return -np.inf
+
+        return log_likelihood / valid_points
+
+    def evaluate_particle_with_ray_casting_optimized(self, actual_ranges, actual_angles, particle):
+        """Optimized version with ray subsampling and adaptive step size"""
         
-        # Add pattern score to log_likelihood with weight
-        log_likelihood += 0.3 * pattern_score
-        # Return negative infinity for particles with insufficient valid points
-        if valid_points < min_valid_points:
+        # Subsample rays (use every Nth ray)
+        subsample_factor = 5
+        subsampled_indices = range(0, len(actual_ranges), subsample_factor)
+        
+        log_likelihood = 0.0
+        valid_points = 0
+        
+        for i in subsampled_indices:
+            actual_r = actual_ranges[i]
+            angle = actual_angles[i]
+            
+            # Skip invalid readings
+            if actual_r <= 0.0 or np.isinf(actual_r) or actual_r >= 8.0:
+                continue
+                
+            ray_angle = angle + particle.theta
+            ray_angle = np.mod(ray_angle + np.pi, 2 * np.pi) - np.pi
+            
+            # Adaptive step size (smaller steps near particle)
+            expected_r = 8.0
+            for r_idx, r in enumerate(np.concatenate([
+                np.arange(0, 1.0, 0.05),  # Fine steps near robot
+                np.arange(1.0, 8.0, 0.2)  # Coarser steps farther away
+            ])):
+                x = particle.x + r * np.cos(ray_angle)
+                y = particle.y + r * np.sin(ray_angle)
+                
+                distance = self.occupancy_field.get_closest_obstacle_distance(x, y)
+                
+                if np.isnan(distance) or distance < 0.1:
+                    expected_r = r
+                    break
+            
+            # Compare expected and actual ranges
+            range_diff = abs(actual_r - expected_r)
+            
+            # Use a simpler model for faster computation
+            p = np.exp(-0.5 * (range_diff**2) / (0.5**2))
+            
+            log_likelihood += np.log(p + 1e-9)
+            valid_points += 1
+        
+        # Scale likelihood based on number of points evaluated
+        if valid_points < 20:
             return -np.inf
             
         return log_likelihood
@@ -380,7 +452,77 @@ class ParticleFilter(Node):
             ranges.append(found_range)
         
         # Return expected difference between the two ranges
-        return abs(ranges[0] - ranges[1])
+    def publish_transformed_laser_points(self, ranges, angles, timestamp):
+        """
+        Publish the laser scan points transformed into the map frame as a PointCloud2 message.
+        """
+        # Ensure ranges and angles are iterable
+        if isinstance(ranges, float):
+            ranges = [ranges]
+        if isinstance(angles, float):
+            angles = [angles]
+        
+        # Get the transform from base_frame to map_frame
+        try:
+            transform = self.transform_helper.tf_buffer.lookup_transform(
+                self.map_frame, self.base_frame, timestamp, timeout=Duration(seconds=0.1))
+        except Exception as e:
+            self.get_logger().error(f"Failed to get transform: {e}")
+            return
+        
+        # Extract transform components
+        trans_x = transform.transform.translation.x
+        trans_y = transform.transform.translation.y
+        trans_z = transform.transform.translation.z  # Get z component
+        
+        quaternion = (
+            transform.transform.rotation.x,
+            transform.transform.rotation.y,
+            transform.transform.rotation.z,
+            transform.transform.rotation.w,
+        )
+        roll, pitch, yaw = tf_transformations.euler_from_quaternion(quaternion)
+        
+        # Set laser scanner height (adjust this value based on your robot)
+        laser_height = 0.1  # Example height in meters
+        
+        points = []
+        for r, angle in zip(ranges, angles):
+            if r > 0.0 and r < 8.0:  # Filter valid ranges
+                # Calculate point in base frame
+                x_base = r * math.cos(angle)
+                y_base = r * math.sin(angle)
+                z_base = laser_height  # Use proper height value
+                
+                # Transform to map frame (3D transform)
+                cos_yaw = math.cos(yaw)
+                sin_yaw = math.sin(yaw)
+                cos_pitch = math.cos(pitch)
+                sin_pitch = math.sin(pitch)
+                cos_roll = math.cos(roll)
+                sin_roll = math.sin(roll)
+                
+                # Apply rotation matrix (simplified if you know your robot doesn't pitch/roll much)
+                x_map = (x_base * cos_yaw - y_base * sin_yaw) + trans_x
+                y_map = (x_base * sin_yaw + y_base * cos_yaw) + trans_y
+                z_map = z_base + trans_z
+                
+                points.append((x_map, y_map, z_map))
+
+        # Create PointCloud2 message with proper header
+        header = Header()
+        header.stamp = timestamp
+        header.frame_id = self.map_frame
+        
+        fields = [
+            PointField(name='x', offset=0, datatype=PointField.FLOAT32, count=1),
+            PointField(name='y', offset=4, datatype=PointField.FLOAT32, count=1),
+            PointField(name='z', offset=8, datatype=PointField.FLOAT32, count=1),
+        ]
+        
+        cloud_msg = pc2.create_cloud(header, fields, points)
+        self.laser_points_pub.publish(cloud_msg)
+
     
     def update_particles_with_laser_cl(self, ranges, angles):
         """
@@ -390,16 +532,18 @@ class ParticleFilter(Node):
             ranges: the distance readings to obstacles
             angles: the angle relative to the robot frame for each corresponding reading
         """
+        # Preprocess laser scan data to filter out invalid ranges
+        valid_ranges = [r for r in ranges if 0.0 < r < 8.0]
+        valid_angles = [angles[i] for i, r in enumerate(ranges) if 0.0 < r < 8.0]
+
         # Calculate likelihood for each particle
         log_weights = []
-        
         for p in self.particle_cloud:
-            log_weights.append(self.likelihood_field_model(ranges, angles, p))
+            log_weights.append(self.evaluate_particle_with_ray_casting_optimized(valid_ranges, valid_angles, p))
         
         # Convert log weights to regular weights and normalize
         max_log_weight = max(log_weights)
         
-        # Avoid underflow for all negative infinity weights
         if np.isinf(max_log_weight) and max_log_weight < 0:
             self.get_logger().warn("All particles have extremely low likelihood!")
             # Assign equal weights to all particles
@@ -413,31 +557,22 @@ class ParticleFilter(Node):
         # Normalize weights
         self.normalize_particles()
         
-        # Print max weight for debugging
-        max_weight = max(p.w for p in self.particle_cloud)
-
-
-        if max_weight < 0.05:
-            # Try to distribute some particles around the expected robot position
-            # This assumes robot is roughly in center of map unless proven otherwise
-            map_width = self.occupancy_field.map.info.width * self.occupancy_field.map.info.resolution
-            map_height = self.occupancy_field.map.info.height * self.occupancy_field.map.info.resolution
-            origin_x = self.occupancy_field.map.info.origin.position.x
-            origin_y = self.occupancy_field.map.info.origin.position.y
-            center_x = origin_x + map_width/2
-            center_y = origin_y + map_height/2
-            
-            # Put 30% of particles around map center with wide distribution
-            for i in range(int(0.3 * self.n_particles)):
-                idx = np.random.randint(0, len(self.particle_cloud))
-                self.particle_cloud[idx].x = center_x + np.random.uniform(-2.0, 2.0)
-                self.particle_cloud[idx].y = center_y + np.random.uniform(-2.0, 2.0)
-                self.particle_cloud[idx].theta = np.random.uniform(-np.pi, np.pi)
-        if max_weight > 0:
-            self.get_logger().info(f"Max particle weight: {max_weight:.6f}")
+        # Print weight distribution for debugging
+        weights = [p.w for p in self.particle_cloud]
+        self.get_logger().info(f"Weight distribution: Min={min(weights):.6f}, Max={max(weights):.6f}, Mean={np.mean(weights):.6f}")
+        
+        # Handle case where maximum weight is too low
+        max_weight = max([p.w for p in self.particle_cloud])
+        if max_weight < 0.01:
+            self.low_weight_count += 1
         else:
-            self.get_logger().warn("All particles have zero weight!")
-
+            self.low_weight_count = 0
+            
+        # Reset if we've had too many low-weight iterations
+        if self.low_weight_count > 10:
+            self.get_logger().warn("Resetting particle filter due to persistent low weights")
+            self.initialize_particle_cloud(self.get_clock().now().to_msg())
+            self.low_weight_count = 0
 
     def moved_far_enough_to_update(self, new_odom_xy_theta):
         return math.fabs(new_odom_xy_theta[0] - self.current_odom_xy_theta[0]) > self.d_thresh or \
@@ -446,6 +581,8 @@ class ParticleFilter(Node):
 
 
     def update_particles_with_movement(self):
+        linear_velocity_scaling= 0.4
+        angular_velocity_scaling= 0.35
         current_time = self.get_clock().now()
         dt = min((current_time - self.latest_cmd_time).nanoseconds / 1e9, 0.1) 
         if dt < 0.001:
@@ -456,9 +593,17 @@ class ParticleFilter(Node):
             vy = self.latest_vy + np.random.normal(0, self.d_thresh * abs(self.latest_vy))
             omega = self.latest_omega + np.random.normal(0, self.a_thresh * abs(self.latest_omega))
             """
-            vx = self.latest_vx + np.random.normal(0, 0.01 * abs(self.latest_vx) + 0.005)
-            vy = self.latest_vy + np.random.normal(0, 0.01 * abs(self.latest_vy) + 0.005)
-            omega = self.latest_omega + np.random.normal(0, 0.005 * abs(self.latest_omega) + 0.0001)
+            vx = (self.latest_vx + np.random.normal(0, 0.01 * abs(self.latest_vx) + 0.005))*linear_velocity_scaling
+            vy = (self.latest_vy + np.random.normal(0, 0.01 * abs(self.latest_vy) + 0.005))*linear_velocity_scaling
+            omega = (self.latest_omega + np.random.normal(0, 0.005 * abs(self.latest_omega) + 0.0001))*angular_velocity_scaling
+            
+            # Handle pure rotation case
+            if abs(vx) < 1e-3 and abs(vy) < 1e-3 and abs(omega) > 1e-3:
+                # Pure rotation: update only the orientation
+                self.particle_cloud[i].theta += omega * dt
+                self.particle_cloud[i].theta = (self.particle_cloud[i].theta + np.pi) % (2 * np.pi) - np.pi  # Normalize
+                continue
+            
             # Update particle pose based on velocity model
             if abs(omega) < 0.0001:
                 # Linear motion model
@@ -489,20 +634,20 @@ class ParticleFilter(Node):
         map_height = self.occupancy_field.map.info.height * self.occupancy_field.map.info.resolution
         origin_x = self.occupancy_field.map.info.origin.position.x
         origin_y = self.occupancy_field.map.info.origin.position.y
-
+        
         for p in self.particle_cloud:
             # Check if particle is at or near boundary
-            near_boundary = (p.x <= origin_x + 0.2 or 
+            near_boundary = (p.x <= origin_x + 0.2 or
                             p.x >= (origin_x + map_width - 0.2) or
-                            p.y <= origin_y + 0.2 or 
+                            p.y <= origin_y + 0.2 or
                             p.y >= (origin_y + map_height - 0.2))
-            
             if near_boundary:
-                p.w *= 0.0  # Much stronger penalty for boundary particles
+                p.w *= 0.1  # Apply penalty but don't zero out completely
             
             # Keep particles strictly within bounds
-            p.x = max(origin_x + 0.05, min(origin_x + map_width - 0.05, p.x))
-            p.y = max(origin_y + 0.05, min(origin_y + map_height - 0.05, p.y))
+            p.x = max(origin_x, min(origin_x + map_width, p.x))
+            p.y = max(origin_y, min(origin_y + map_height, p.y))
+
         self.latest_cmd_time = current_time
 
     def update_initial_pose(self, msg):
@@ -539,43 +684,28 @@ class ParticleFilter(Node):
             self.latest_cmd_time = None
 
     def initialize_particle_cloud(self, timestamp, xy_theta=None):
-        """ Initialize the particle cloud.
-            Arguments
-            xy_theta: a triple consisting of the mean x, y, and theta (yaw) to initialize the
-                      particle cloud around.  If this input is omitted, the odometry will be used """
         if xy_theta is None:
-            xy_theta = self.transform_helper.convert_pose_to_xy_and_theta(self.base_pose)
+            xy_theta = [self.base_pose.position.x, self.base_pose.position.y, 0.0]
+
         self.particle_cloud = []
-        for i in range(self.n_particles):
-            noise = (np.random.randn(3)*self.initial_uncertainty_xy)
-            noise[2] = np.random.randn()*self.initial_uncertainty_theta
-            new_pose = np.array(xy_theta) + noise
-            new_particle = Particle(*new_pose)
-            self.particle_cloud.append(new_particle)
+        for _ in range(self.n_particles):
+            x = np.random.normal(xy_theta[0], self.initial_uncertainty_xy)
+            y = np.random.normal(xy_theta[1], self.initial_uncertainty_xy)
+            theta = np.random.normal(xy_theta[2], self.initial_uncertainty_theta)
+            self.particle_cloud.append(Particle(x, y, theta, 1.0 / self.n_particles))
 
         self.normalize_particles()
-        for p in self.particle_cloud:
-            print(f"Initial particle orientation: {p.theta}")
-        #TODO: check if this is required ?
-        #self.update_robot_pose()
 
     def normalize_particles(self):
-        """ Make sure the particle weights define a valid probability distribution"""
-        cumulative_weight = 0
-
-        # Compute cumulative weight
-        for p in self.particle_cloud:
-            cumulative_weight += p.w
-
-        # Handle case where all weights are zero
-        if cumulative_weight <= 0:
-            # Reset to uniform weights
+        """ Normalize particle weights to ensure they form a valid probability distribution. """
+        total_weight = sum(p.w for p in self.particle_cloud)
+        if total_weight > 0:
+            for p in self.particle_cloud:
+                p.w /= total_weight
+        else:
+            # Assign equal weights if all weights are zero
             for p in self.particle_cloud:
                 p.w = 1.0 / len(self.particle_cloud)
-        else:
-            # Normalize weights
-            for p in self.particle_cloud:
-                p.w = p.w / cumulative_weight
 
     def update_robot_pose(self):
         """ Update the estimate of the robot's pose given the updated particles.
@@ -611,33 +741,6 @@ class ParticleFilter(Node):
         else:
             self.get_logger().warn("Can't set map->odom transform since no odom data received")
 
-    def update_particles_with_odom(self):
-        """ Update the particles using the newly given odometry pose.
-            The function computes the value delta which is a tuple (x,y,theta)
-            that indicates the change in position and angle between the odometry
-            when the particles were last updated and the current odometry.
-        """
-        new_odom_xy_theta = self.transform_helper.convert_pose_to_xy_and_theta(self.odom_pose)
-        # compute the change in x,y,theta since our last update
-        if self.current_odom_xy_theta:
-            old_odom_xy_theta = self.current_odom_xy_theta
-            delta = (new_odom_xy_theta[0] - self.current_odom_xy_theta[0],
-                     new_odom_xy_theta[1] - self.current_odom_xy_theta[1],
-                     new_odom_xy_theta[2] - self.current_odom_xy_theta[2])# COUNTERCLOCKWISE
-
-            self.current_odom_xy_theta = new_odom_xy_theta
-        else:
-            self.current_odom_xy_theta = new_odom_xy_theta
-            return
-
-        # update particles using delta
-        r = math.sqrt(delta[0]**2 + delta[1]**2)
-        # TODO: check if this odometry update makes sense, or we need to adapt to a velocity motion model?
-        for particle in self.particle_cloud:
-            particle.x += r*math.cos(particle.theta)
-            particle.y += r*math.sin(particle.theta)
-            particle.theta += delta[2]
-
     def resample_particles(self):
         """ Resample the particles according to the new particle weights.
             The weights stored with each particle should define the probability that a particular
@@ -661,16 +764,30 @@ class ParticleFilter(Node):
         y_var = np.var(ys)
         theta_var = np.var(weights)
 
+        # Get map dimensions
+        map_width = self.occupancy_field.map.info.width * self.occupancy_field.map.info.resolution
+        map_height = self.occupancy_field.map.info.height * self.occupancy_field.map.info.resolution
+        origin_x = self.occupancy_field.map.info.origin.position.x
+        origin_y = self.occupancy_field.map.info.origin.position.y
+        
          # Set a threshold for minimum linear and angular variance
          # This prevents our filter from becoming "overconfident" in the estimate
-        if x_var < self.linear_var_thresh:
-            x_var = self.linear_var_thresh
+        if x_var < self.linear_var_thresh or y_var < self.linear_var_thresh or theta_var < self.angular_var_thresh:
+            num_random = int(0.1 * self.n_particles)
+            for _ in range(num_random):
+                random_x = np.random.uniform(origin_x, origin_x + map_width)
+                random_y = np.random.uniform(origin_y, origin_y + map_height)
+                random_theta = np.random.uniform(-np.pi, np.pi)
+                self.particle_cloud.append(Particle(random_x, random_y, random_theta, 1.0 / self.n_particles))
+        else:
+            if x_var < self.linear_var_thresh:
+                x_var = self.linear_var_thresh
 
-        if y_var < self.linear_var_thresh:
-            y_var = self.linear_var_thresh
-        
-        if theta_var < self.angular_var_thresh:
-            theta_var = self.angular_var_thresh
+            if y_var < self.linear_var_thresh:
+                y_var = self.linear_var_thresh
+            
+            if theta_var < self.angular_var_thresh:
+                theta_var = self.angular_var_thresh
 
         # Inject some noise into the new cloud based on current variance
         for p in self.particle_cloud:
@@ -678,10 +795,11 @@ class ParticleFilter(Node):
             p.x += noise[0] * x_var * self.variance_scale
             p.y += noise[1] * y_var * self.variance_scale
             p.theta += noise[2] * theta_var * self.variance_scale
+            p.theta  = np.mod(p.theta + np.pi, 2 * np.pi) - np.pi
         # make sure the distribution is normalized
 
         # Add random particle injection (20% of particles)
-        num_random = int(0.2 * self.n_particles)
+        num_random = int(0.1 * self.n_particles)
         if num_random > 0:
             # Replace some particles with random ones
             for i in range(num_random):
@@ -703,15 +821,16 @@ class ParticleFilter(Node):
         # Ensure orientation diversity
         theta_values = [p.theta for p in self.particle_cloud]
         theta_range = max(theta_values) - min(theta_values)
-        
+
         # If orientation diversity is too low, inject some variation
-        if theta_range < 0.5:  # Less than ~30 degrees spread
-            for i in range(int(0.05 * self.n_particles)):  # 10% of particles
+        if theta_range < 0.8:  # Increased from 0.5
+            best_particle = max(self.particle_cloud, key=lambda p: p.w)
+            for i in range(int(0.15 * self.n_particles)):  # Increased to 15%
                 idx = np.random.randint(0, len(self.particle_cloud))
-                self.particle_cloud[idx].theta += np.random.uniform(-np.pi/4, np.pi/4)
-                # Normalize
-                self.particle_cloud[idx].theta = np.mod(self.particle_cloud[idx].theta + np.pi, 2 * np.pi) - np.pi
-        
+                # Keep position close to best particle but vary orientation
+                self.particle_cloud[idx].x = best_particle.x + np.random.normal(0, 0.2)
+                self.particle_cloud[idx].y = best_particle.y + np.random.normal(0, 0.2)
+                self.particle_cloud[idx].theta = np.random.uniform(-np.pi, np.pi)   
         self.normalize_particles()
 
     def update_particles_with_laser(self, ranges, angles):
