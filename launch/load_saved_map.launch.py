@@ -4,7 +4,7 @@ import os
 
 def generate_launch_description():
     map_path = '/home/sunesh/ros2_ws/src/amr_project_amr_t04/my_map'
-    map_name = 'real_map_inside'
+    map_name = 'outside_map'
     
     return LaunchDescription([
         # Static Transform Publisher for map to odom using YAML origin values
@@ -12,9 +12,9 @@ def generate_launch_description():
             package='tf2_ros',
             executable='static_transform_publisher',
             name='map_to_odom_tf',
-            arguments=['0.1','-0.2',  '0', '0.2', '0', '0', 'map', 'odom']
+            arguments=['-0.020297494813135322', '0.08146137802478476',  '0', '0', '0.0331489260393174', 'w: 0.9994504233339639', 'map', 'odom']
+            # arguments=['0', '0',  '0', '0', '0', '0.0', 'map', 'odom']
         ),
-        
         # Map Server Node
         Node(
             package='nav2_map_server',
