@@ -164,8 +164,8 @@ where:
 
 ## Video Demonstrations
 
-- [Localization Demo](https://example.com/localization-video)
-- [Exploration and Navigation Demo](https://example.com/exploration-navigation-video)
+- [Localization Demo](https://youtu.be/Qq2m1GcVXMM)
+- [Exploration and Navigation Demo](https://youtu.be/jIJaT5MY-9g)
 
 ## Future Work
 
