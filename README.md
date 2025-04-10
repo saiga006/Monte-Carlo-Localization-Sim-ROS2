@@ -89,6 +89,17 @@ amr-project-amr-t04/
 └── README.md                       # Project readme file
 ```
 
+## Branch Stategy
+**Branch Name    ---     Purpose**
+```
+main           ---     Code that is tested both on simulation and robile platform - contains all implementations (path planning, motion planning, localisation and exploration)
+localization   ---     Dev branch for particle filter code, that is tested on both simulation and robile platform - used in final development - changes merged in main
+odom_based_particle_filter --- Dev branch for particle filter code, which uses odom based motion model and likelihood based sensor model - tested on simulation only
+velocity_based_particle_filter - Dev branch for particle filter code, which uses velocity based motion model and combination of likelihood + raycasting techniques for sensor model - tested on simulation only
+environment_exploration --- Dev branch for environment exploration,that is tested on both simulation and robile platform  - used in final development - changes merged in main
+path-and-motion-planning --- Dev branch for path and motion planning, that is tested on both simulation and robile platform  - used in final development - changes merged in main
+localisation   ---     Initial Dev branch for particle filter code - not used in final development
+```
 ## Getting Started
 
 To get started with the project, follow these steps:
