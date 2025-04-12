@@ -62,6 +62,13 @@ amr-project-amr-t04/
 │   │   ├── motion_models.py        # Linear and circular motion models
 │   │   ├── sensor_models.py        # Likelihood field and ray casting models
 │   │   └── resampling.py           # Diversity-preserving resampling
+├── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ────
+│   ├── localisation/               # Sai's implementation of particle filter in dev branches - velocity and odom based      |
+│   │   ├── particle_filter.py      # Monte Carlo localization implementation with linear                                    |
+|   |                               # and circular motion models with adaptive likelihood and raycasting sensor models        |
+│   │   ├── occupancy_field.py      # Optimised KNN based distance retrieval to identify obstacle distance in occupancy grid │
+│   │   ├── helper_functions.py     # Code to perform ROS2 transformations                                                   │
+├── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ──── 
 │   │
 │   ├── exploration/
 │   │   ├── frontier_detection.py   # Identifies boundaries between known/unknown space
@@ -95,7 +102,7 @@ amr-project-amr-t04/
 main           ---     Code that is tested both on simulation and robile platform - contains all implementations (path planning, motion planning, localisation and exploration)
 localization   ---     Dev branch for particle filter code, that is tested on both simulation and robile platform - used in final development - changes merged in main
 odom_based_particle_filter --- Dev branch for particle filter code, which uses odom based motion model and likelihood based sensor model - tested on simulation only
-velocity_based_particle_filter - Dev branch for particle filter code, which uses velocity based motion model and combination of likelihood + raycasting techniques for sensor model - tested on simulation only
+velocity_based_particle_filter --- Dev branch for particle filter code, which uses velocity based motion model and combination of likelihood + raycasting techniques for sensor model - tested on simulation only
 environment_exploration --- Dev branch for environment exploration,that is tested on both simulation and robile platform  - used in final development - changes merged in main
 path-and-motion-planning --- Dev branch for path and motion planning, that is tested on both simulation and robile platform  - used in final development - changes merged in main
 localisation   ---     Initial Dev branch for particle filter code - not used in final development
