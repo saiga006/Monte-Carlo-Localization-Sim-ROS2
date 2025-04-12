@@ -65,7 +65,7 @@ amr-project-amr-t04/
 ├── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ────
 │   ├── localisation/               # Sai's implementation of particle filter in dev branches - velocity and odom based      |
 │   │   ├── particle_filter.py      # Monte Carlo localization implementation with linear                                    |
-|   |                               # and circular motion models with adaptive likelihood and raycasting sensor models        |
+|   |                               # and circular motion models with adaptive likelihood and raycasting sensor models       |
 │   │   ├── occupancy_field.py      # Optimised KNN based distance retrieval to identify obstacle distance in occupancy grid │
 │   │   ├── helper_functions.py     # Code to perform ROS2 transformations                                                   │
 ├── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ──── 
@@ -196,6 +196,7 @@ where:
 
 1. H. Qin, S. Shao, T. Wang, X. Yu, Y. Jiang, and Z. Cao, "Review of autonomous path planning algorithms for mobile robots," Drones, vol. 7, no. 3, 2023.
 2. D. Fox et al., "Monte carlo localization: Efficient position estimation for mobile robots," Proceedings of the National Conference on Artificial Intelligence, pp. 343–349, 1999.
+3. F. Gustafsson, ‘Particle Filter Theory and Practice with Positioning Applications’, IEEE Aerospace and Electronic Systems Magazine, vol. 25, no. 7, pp. 53–81, 2010.
 
 ## Acknowledgments
 
